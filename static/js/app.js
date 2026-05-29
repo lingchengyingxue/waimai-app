@@ -49,36 +49,37 @@ function fileToBase64(file) {
 }
 
 // ==========================================
-//  Socket.IO 聊天
+//  聊天轮询
 // ==========================================
-let socket = null;
+let chatPollTimer = null;
+let chatLastId = 0;
 
-function initSocket() {
-    if (socket) return;
-    socket = io();
-    socket.on('connect', () => {
-        if (state.token) socket.emit('login', { token: state.token });
-    });
-    socket.on('new_message', (msg) => {
-        if (state.page === 'chat') {
-            appendChatMessage(msg);
+function startChatPolling(otherType, otherId) {
+    stopChatPolling();
+    chatPollTimer = setInterval(async () => {
+        const msgs = await api(`/chat/poll?other_type=${otherType}&other_id=${otherId}&last_id=${chatLastId}`);
+        if (msgs && msgs.length > 0) {
+            msgs.forEach(m => {
+                appendChatMessage(m);
+                if (m.id > chatLastId) chatLastId = m.id;
+            });
         }
-        // Update chat list badge if on merchant chat-list
-        if (state.page === 'merchant-chat-list') {
-            navigate('merchant-chat-list');
-        }
-    });
+    }, 2000);
 }
 
-function sendSocketMessage(toType, toId, content) {
-    if (!socket) initSocket();
-    socket.emit('send_message', { to_type: toType, to_id: toId, content });
+function stopChatPolling() {
+    if (chatPollTimer) { clearInterval(chatPollTimer); chatPollTimer = null; }
+}
+
+async function sendHttpMessage(toType, toId, content) {
+    await api('/chat/send', { method: 'POST', body: JSON.stringify({ to_type: toType, to_id: toId, content }) });
 }
 
 // ==========================================
 //  路由
 // ==========================================
 function navigate(page, data = {}) {
+    stopChatPolling();
     state.page = page;
     state.data = data;
     window.location.hash = page + (data.id ? '/' + data.id : '');
@@ -237,7 +238,7 @@ async function doLogin() {
         state.token = data.token;
         state.user = data.user;
         saveState();
-        if (data.user.type !== 'admin') initSocket();
+        // 聊天改为轮询，不需要 WebSocket
         showToast('登录成功');
         const homeMap = { merchant: 'merchant-home', admin: 'admin-home', user: 'home' };
         navigate(homeMap[data.user.type] || 'home');
@@ -273,7 +274,6 @@ async function doRegister() {
             state.token = data.token;
             state.user = data.user;
             saveState();
-            initSocket();
             showToast('注册成功');
             navigate('home');
         }
@@ -755,6 +755,14 @@ async function renderChat(app) {
     // Store context for sending
     app.dataset.otherType = otherType;
     app.dataset.otherId = otherId;
+
+    // 记录最新消息 ID 并开始轮询
+    if (msgs && msgs.length > 0) {
+        chatLastId = Math.max(...msgs.map(m => m.id || 0));
+    } else {
+        chatLastId = 0;
+    }
+    startChatPolling(otherType, otherId);
 }
 
 function chatMsgHtml(msg, otherType, otherId) {
@@ -785,8 +793,13 @@ function sendChat() {
     const content = input.value.trim();
     if (!content) return;
     const app = document.getElementById('app');
-    sendSocketMessage(app.dataset.otherType, parseInt(app.dataset.otherId), content);
+    const otherType = app.dataset.otherType;
+    const otherId = parseInt(app.dataset.otherId);
+    // 立即显示自己发的消息
+    appendChatMessage({ from_type: state.user.type, from_id: state.user.id, content, created_at: '' });
     input.value = '';
+    // 发送到服务器
+    sendHttpMessage(otherType, otherId, content);
 }
 
 function openUserChat(merchantId) {
@@ -1321,9 +1334,7 @@ function esc(str) {
 //  初始化
 // ==========================================
 (function init() {
-    if (state.token && state.user) {
-        initSocket();
-    }
+    // 聊天改为轮询，不需要 WebSocket
     const hash = window.location.hash.slice(1);
     if (hash) {
         const parts = hash.split('/');

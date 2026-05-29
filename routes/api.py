@@ -396,6 +396,54 @@ def chat_history():
     return jsonify(rows_to_list(msgs))
 
 
+@api.route('/chat/send', methods=['POST'])
+@login_required
+def chat_send():
+    user = request.current_user
+    data = request.json
+    to_type = data['to_type']
+    to_id = int(data['to_id'])
+    content = data['content'].strip()
+    if not content:
+        return jsonify({'error': '消息不能为空'}), 400
+
+    db = get_db()
+    db.execute(
+        'INSERT INTO chat_messages (from_type, from_id, to_type, to_id, content) VALUES (?,?,?,?,?)',
+        (user['type'], user['id'], to_type, to_id, content))
+    db.commit()
+    db.close()
+    return jsonify({'message': '发送成功'})
+
+
+@api.route('/chat/poll')
+@login_required
+def chat_poll():
+    user = request.current_user
+    other_type = request.args.get('other_type')
+    other_id = int(request.args.get('other_id', 0))
+    last_id = int(request.args.get('last_id', 0))
+
+    if user['type'] == 'user':
+        msgs = get_db().execute('''
+            SELECT * FROM chat_messages
+            WHERE id > ? AND (
+                (from_type='user' AND from_id=? AND to_type=? AND to_id=?)
+                OR (from_type=? AND from_id=? AND to_type='user' AND to_id=?))
+            ORDER BY created_at ASC
+        ''', (last_id, user['id'], other_type, other_id, other_type, other_id, user['id'])).fetchall()
+    else:
+        msgs = get_db().execute('''
+            SELECT * FROM chat_messages
+            WHERE id > ? AND (
+                (from_type='merchant' AND from_id=? AND to_type=? AND to_id=?)
+                OR (from_type=? AND from_id=? AND to_type='merchant' AND to_id=?))
+            ORDER BY created_at ASC
+        ''', (last_id, user['id'], other_type, other_id, other_type, other_id, user['id'])).fetchall()
+
+    return jsonify(rows_to_list(msgs))
+
+
 @api.route('/merchant/chat-list')
 @login_required
 def merchant_chat_list():
